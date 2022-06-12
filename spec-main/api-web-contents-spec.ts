@@ -2162,8 +2162,9 @@ describe('webContents module', () => {
       event.preventDefault();
     });
     let wasCalled = false;
-    w.webContents.on('new-window' as any, () => {
+    w.webContents.setWindowOpenHandler(() => {
       wasCalled = true;
+      return { action: 'allow' };
     });
     await w.loadURL('about:blank');
     await w.webContents.executeJavaScript('window.open(\'about:blank\')');

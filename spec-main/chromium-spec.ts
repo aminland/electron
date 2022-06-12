@@ -896,13 +896,15 @@ describe('chromium features', () => {
       expect(await w.webContents.executeJavaScript('b.location.href')).to.equal('about:blank');
     });
 
-    it('does not throw an exception when the frameName is a built-in object property', async () => {
+    it('does not throw an exception when the frameName is a built-in object property', (done) => {
       const w = new BrowserWindow({ show: false });
       w.loadURL('about:blank');
       w.webContents.executeJavaScript('{ b = window.open(\'\', \'__proto__\'); null }');
-      const [, , frameName] = await emittedOnce(w.webContents, 'new-window');
-
-      expect(frameName).to.equal('__proto__');
+      w.webContents.setWindowOpenHandler(details => {
+        expect(details.frameName).to.equal('__proto__');
+        done();
+        return { action: 'allow' };
+      });
     });
   });
 

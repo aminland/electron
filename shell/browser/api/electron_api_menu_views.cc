@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "gin/persistent.h"
 #include "shell/browser/api/electron_api_base_window.h"
@@ -67,16 +68,9 @@ void MenuViews::PopupAt(BaseWindow* window,
 
 #if BUILDFLAG(IS_WIN)
   if (style == PopupStyle::kNative) {
-    // Windows shows one menu at a time; treat a second one for the same
-    // window as an immediate close so nothing leaks.
-    if (native_popups_.contains(window_id)) {
-      std::move(callback_with_ref).Run();
-      return;
-    }
-    native_popups_[window_id] = std::make_unique<NativePopupMenu>(model());
-
     // A Win32 popup menu runs a nested message loop until it closes, so show
     // it from a task of its own, as the macOS implementation does.
+    ++pending_native_popups_;
     auto popup =
         base::BindOnce(&MenuViews::PopupNativeOnUI,
                        gin::WrapPersistent(weak_cell_factory_.GetWeakCell(
@@ -120,7 +114,7 @@ void MenuViews::ClosePopupAt(int32_t window_id) {
 #if BUILDFLAG(IS_WIN)
   // A native menu opens from a task, so close it from one too; the task runs
   // in the menu's nested message loop.
-  if (!native_popups_.empty()) {
+  if (pending_native_popups_ > 0 || !native_popups_.empty()) {
     v8::Isolate* isolate = v8::Isolate::GetCurrent();
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -157,12 +151,40 @@ void MenuViews::PopupNativeOnUI(
     int32_t window_id,
     const gfx::Point& screen_point,
     base::OnceClosure callback) {
-  // |callback| keeps this object alive while the menu is open.
   if (auto iter = native_popups_.find(window_id);
-      iter != native_popups_.end() && native_window) {
-    iter->second->Run(native_window.get(), screen_point);
+      iter != native_popups_.end()) {
+    // The window's previous menu is still open, and this task is running in
+    // its nested message loop. Close it and show this menu once it has gone,
+    // as showing a menu with the default style replaces the one before it.
+    iter->second->Cancel();
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&MenuViews::PopupNativeOnUI,
+                       gin::WrapPersistent(weak_cell_factory_.GetWeakCell(
+                           isolate->GetCppHeap()->GetAllocationHandle())),
+                       native_window, window_id, screen_point,
+                       std::move(callback)));
+    return;
   }
-  native_popups_.erase(window_id);
+
+  --pending_native_popups_;
+  if (native_window) {
+    // |callback| keeps this object alive while the menu is open.
+    auto popup = std::make_unique<NativePopupMenu>(model());
+    auto* const popup_ptr = popup.get();
+    native_popups_[window_id] = std::move(popup);
+    popup_ptr->Run(native_window.get(), screen_point);
+
+    // Forget the menu before telling the app that it has closed, so that the
+    // app can show another one from a listener or a click handler.
+    if (auto closed = native_popups_.find(window_id);
+        closed != native_popups_.end() && closed->second.get() == popup_ptr) {
+      popup = std::move(closed->second);
+      native_popups_.erase(closed);
+      popup->NotifyClosed();
+    }
+  }
   std::move(callback).Run();
 }
 
@@ -172,8 +194,12 @@ void MenuViews::ClosePopupNativeOnUI(int32_t window_id) {
     // Close the menu for the window.
     iter->second->Cancel();
   } else if (window_id == -1) {
-    // When -1 is passed in, close all opened menus.
-    for (auto& [id, popup] : native_popups_)
+    // When -1 is passed in, close all opened menus. Closing a menu can run
+    // JavaScript that opens another, so do not iterate |native_popups_|.
+    std::vector<NativePopupMenu*> popups;
+    for (const auto& [id, popup] : native_popups_)
+      popups.push_back(popup.get());
+    for (NativePopupMenu* popup : popups)
       popup->Cancel();
   }
 }

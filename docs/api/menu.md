@@ -167,6 +167,8 @@ the `default` style:
   are not used.
 - The `sublabel` of a menu item is not shown.
 - The `sourceType` option is ignored.
+- Showing the menu makes `window` the foreground window. Windows needs this to
+  close the menu when the user clicks outside of it.
 
 The `style` option has no effect on macOS, where menus are always native, or on
 Linux.

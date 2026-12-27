@@ -36,9 +36,12 @@ class NativePopupMenu : public NativeWindowObserver {
 
   // Shows the menu with its top left corner at |screen_point|, which is in
   // physical pixels, and |window| as its owner. This runs a nested message
-  // loop and returns once the menu has closed and the chosen item, if any,
-  // has been activated.
+  // loop and returns once the menu has closed.
   void Run(NativeWindow* window, const gfx::Point& screen_point);
+
+  // Tells the model that the menu has closed, then activates the item that
+  // was chosen, if any. Call this once, after Run().
+  void NotifyClosed();
 
   // Closes the menu if it is open.
   void Cancel();
@@ -53,7 +56,8 @@ class NativePopupMenu : public NativeWindowObserver {
   // submenu items as well.
   void Populate(HMENU menu, ElectronMenuModel* model);
 
-  // Removes every item of |menu|, which destroys the submenus they opened.
+  // Removes every item of |menu|, which destroys the submenus they opened,
+  // and frees what was built for them.
   void Clear(HMENU menu);
 
   // Destroys |menu_| and everything that was built for it.
@@ -70,13 +74,20 @@ class NativePopupMenu : public NativeWindowObserver {
   // Destroying the menu destroys its submenus too.
   HMENU menu_ = nullptr;
 
-  // The submenus that |menu_| owns, directly or through other submenus.
-  struct Submenu {
+  // What was built for |menu_| and for each submenu below it.
+  struct MenuData {
+    MenuData();
+    MenuData(MenuData&&);
+    MenuData& operator=(MenuData&&);
+    ~MenuData();
+
     base::WeakPtr<ElectronMenuModel> model;
-    // The menu that holds the item which opens this submenu.
-    HMENU parent;
+    // The menu that holds the item which opens this one; null for |menu_|.
+    HMENU parent = nullptr;
+    // Windows does not take ownership of the bitmaps of menu items.
+    std::vector<base::win::ScopedGDIObject<HBITMAP>> bitmaps;
   };
-  base::flat_map<HMENU, Submenu> submenus_;
+  base::flat_map<HMENU, MenuData> menus_;
 
   // The submenus that are showing, in the order they opened.
   std::vector<HMENU> open_submenus_;
@@ -86,8 +97,8 @@ class NativePopupMenu : public NativeWindowObserver {
   // zero when no item was chosen.
   std::vector<int> command_ids_;
 
-  // Windows does not take ownership of the bitmaps of menu items.
-  std::vector<base::win::ScopedGDIObject<HBITMAP>> bitmaps_;
+  // The command id of the item that was chosen, or -1.
+  int chosen_command_id_ = -1;
 
   // The scale factor that item icons are drawn at.
   float scale_factor_ = 1.0f;

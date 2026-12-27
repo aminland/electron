@@ -62,8 +62,11 @@ class MenuViews : public Menu {
   base::flat_map<int32_t, std::unique_ptr<views::MenuRunner>> menu_runners_;
 
 #if BUILDFLAG(IS_WIN)
-  // window ID -> context menu drawn by Windows, which is open or about to be
+  // window ID -> open context menu drawn by Windows
   base::flat_map<int32_t, std::unique_ptr<NativePopupMenu>> native_popups_;
+
+  // The number of menus drawn by Windows that are about to open.
+  int pending_native_popups_ = 0;
 #endif
 
   gin::WeakCellFactory<MenuViews> weak_cell_factory_{this};

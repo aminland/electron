@@ -1073,6 +1073,17 @@ describe('Menu module', () => {
       const WM_ENTERMENULOOP = 0x0211;
       const WM_EXITMENULOOP = 0x0212;
 
+      // A window message hook runs inside the window procedure. Use these to
+      // leave it before going on, with the timers that wake Node's event loop.
+      const nextTask = () =>
+        new Promise<void>((resolve) => {
+          globalThis.setImmediate(resolve);
+        });
+      const delay = (ms: number) =>
+        new Promise<void>((resolve) => {
+          globalThis.setTimeout(resolve, ms);
+        });
+
       it('throws an error if style is not valid', () => {
         expect(() => {
           menu.popup({ window: w, style: 'not-a-style' as any });
@@ -1197,6 +1208,8 @@ describe('Menu module', () => {
           { label: 'Disabled', enabled: false },
           { label: 'Hidden', visible: false },
           { label: 'Icon', icon },
+          { label: 'Cropped icon', icon: icon.crop({ x: 1, y: 1, width: 16, height: 16 }) },
+          { label: 'Resized icon', icon: icon.resize({ width: 16, height: 16 }) },
           { label: 'Icon from path', icon: path.join(fixturesPath, 'assets', '1x1.png') },
           { label: 'Sublabel', sublabel: 'Second line' },
           { label: 'Tooltip', toolTip: 'Hover text' },
@@ -1237,10 +1250,16 @@ describe('Menu module', () => {
           ...Array.from({ length: 80 }, (_, i) => ({ label: `Item ${i + 1}` }))
         ]);
 
-        const menuWillShow = once(menu, 'menu-will-show');
+        // On Windows, wait until the menu is up, so that it has been built.
+        const opened =
+          process.platform === 'win32'
+            ? new Promise<void>((resolve) => {
+                w.hookWindowMessage(WM_ENTERMENULOOP, () => resolve());
+              })
+            : once(menu, 'menu-will-show');
         const menuWillClose = once(menu, 'menu-will-close');
         menu.popup({ window: w, style: 'native' });
-        await menuWillShow;
+        await opened;
         menu.closePopup(w);
         await menuWillClose;
       });
@@ -1293,10 +1312,76 @@ describe('Menu module', () => {
         menu.popup({ window: w, style: 'native' });
         await entered;
         // The menu runs a nested message loop. Timers must still fire in it.
-        await setTimeout(100);
-        expect(w.isDestroyed()).toBe(false);
+        let closed = false;
+        menu.once('menu-will-close', () => {
+          closed = true;
+        });
+        await delay(100);
+        expect(closed).toBe(false);
         menu.closePopup(w);
         await menuWillClose;
+      });
+
+      ifit(process.platform === 'win32')('replaces the menu that is open for the window', async () => {
+        const events: string[] = [];
+        const waiting: Array<() => void> = [];
+        const nextMenuLoop = () =>
+          new Promise<void>((resolve) => {
+            waiting.push(resolve);
+          });
+        w.hookWindowMessage(WM_ENTERMENULOOP, () => {
+          events.push('enter');
+          waiting.shift()?.();
+        });
+        const popup = (name: string) =>
+          new Promise<void>((resolve) => {
+            menu.popup({
+              window: w,
+              style: 'native',
+              callback: () => {
+                events.push(`callback ${name}`);
+                resolve();
+              }
+            });
+          });
+
+        const firstLoop = nextMenuLoop();
+        const firstClosed = popup('1');
+        await firstLoop;
+
+        const secondLoop = nextMenuLoop();
+        const secondClosed = popup('2');
+        await firstClosed;
+        await secondLoop;
+        menu.closePopup(w);
+        await secondClosed;
+
+        expect(events).toEqual(['enter', 'callback 1', 'enter', 'callback 2']);
+      });
+
+      ifit(process.platform === 'win32')('can be shown again from a menu-will-close listener', async () => {
+        const entered = new Promise<void>((resolve) => {
+          let count = 0;
+          w.hookWindowMessage(WM_ENTERMENULOOP, () => {
+            if (++count === 2) resolve();
+          });
+        });
+
+        let shownAgain = false;
+        const closedTwice = new Promise<void>((resolve) => {
+          menu.on('menu-will-close', () => {
+            if (shownAgain) return resolve();
+            shownAgain = true;
+            menu.popup({ window: w, style: 'native' });
+          });
+        });
+
+        menu.popup({ window: w, style: 'native' });
+        menu.closePopup(w);
+        // The second menu only counts if Windows really showed it.
+        await entered;
+        menu.closePopup(w);
+        await closedTwice;
       });
 
       ifit(process.platform === 'win32')('closes when its window is destroyed', async () => {
@@ -1309,6 +1394,9 @@ describe('Menu module', () => {
           menu.popup({ window: other, style: 'native', callback: () => resolve() });
         });
         await entered;
+        // Chromium still has to handle the message that the hook saw, so do
+        // not destroy the window from inside the hook.
+        await nextTask();
         other.destroy();
         await closed;
       });

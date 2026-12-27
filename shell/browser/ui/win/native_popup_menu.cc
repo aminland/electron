@@ -24,10 +24,10 @@
 #include "ui/events/event_utils.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/size.h"
-#include "ui/gfx/geometry/size_conversions.h"
 #include "ui/gfx/image/image.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_rep.h"
+#include "ui/views/win/hwnd_message_handler.h"
 
 namespace electron {
 
@@ -44,25 +44,39 @@ base::win::ScopedGDIObject<HBITMAP> CreateMenuItemBitmap(
   const gfx::ImageSkia image = icon.GetImage().AsImageSkia();
   if (image.isNull())
     return {};
-
-  SkBitmap bitmap = image.GetRepresentation(scale_factor).GetBitmap();
-  if (bitmap.drawsNothing() || bitmap.colorType() != kN32_SkColorType)
+  const SkBitmap source = image.GetRepresentation(scale_factor).GetBitmap();
+  if (source.drawsNothing())
     return {};
+
+  // Copy the pixels: CreateHBitmapFromN32SkBitmap() needs N32 pixels in
+  // tightly packed rows, which a cropped image does not have.
+  SkBitmap bitmap;
+  if (!bitmap.tryAllocN32Pixels(source.width(), source.height()) ||
+      !source.readPixels(bitmap.info(), bitmap.getPixels(), bitmap.rowBytes(),
+                         0, 0)) {
+    return {};
+  }
+
   // The image may not have a representation at |scale_factor|.
   const gfx::Size size = gfx::ScaleToCeiledSize(image.size(), scale_factor);
   if (bitmap.width() != size.width() || bitmap.height() != size.height()) {
     bitmap = skia::ImageOperations::Resize(bitmap,
                                            skia::ImageOperations::RESIZE_BEST,
                                            size.width(), size.height());
-    if (bitmap.drawsNothing())
+    if (bitmap.drawsNothing() ||
+        bitmap.rowBytes() != bitmap.width() * size_t{4}) {
       return {};
+    }
   }
   return skia::CreateHBitmapFromN32SkBitmap(bitmap);
 }
 
 // Returns true if a menu is already open on this thread. Windows shows one
-// menu at a time.
+// menu at a time, and Chromium checks that its windows are in one menu loop
+// at most.
 bool IsMenuActive() {
+  if (views::HWNDMessageHandler::IsInNativeMenuLoop())
+    return true;
   GUITHREADINFO info = {};
   info.cbSize = sizeof(info);
   return ::GetGUIThreadInfo(::GetCurrentThreadId(), &info) &&
@@ -84,6 +98,12 @@ std::u16string GetItemText(const ElectronMenuModel& model, size_t index) {
 }
 
 }  // namespace
+
+NativePopupMenu::MenuData::MenuData() = default;
+NativePopupMenu::MenuData::MenuData(MenuData&&) = default;
+NativePopupMenu::MenuData& NativePopupMenu::MenuData::operator=(MenuData&&) =
+    default;
+NativePopupMenu::MenuData::~MenuData() = default;
 
 NativePopupMenu::NativePopupMenu(ElectronMenuModel* model)
     : model_(model->GetWeakPtr()) {}
@@ -113,11 +133,17 @@ void NativePopupMenu::Run(NativeWindow* window,
   if (model_ && window_ && ::IsWindow(owner) && !IsMenuActive()) {
     scale_factor_ = display::win::GetScreenWin()->GetScaleFactorForHWND(owner);
     menu_ = ::CreatePopupMenu();
+    menus_[menu_].model = model_;
     Populate(menu_, model_.get());
 
     UINT flags = TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD;
     if (base::i18n::IsRTL())
       flags |= TPM_RIGHTALIGN;
+
+    // The owner must be the foreground window, or the menu does not close
+    // when the user clicks outside of it.
+    if (::GetForegroundWindow() != owner)
+      ::SetForegroundWindow(owner);
 
     // |owner| receives the messages that Windows sends about the menu.
     window_->AddObserver(this);
@@ -144,23 +170,29 @@ void NativePopupMenu::Run(NativeWindow* window,
       return;
   }
 
-  const int command_id =
-      command > 0 && static_cast<size_t>(command) <= command_ids_.size()
-          ? command_ids_[command - 1]
-          : -1;
+  if (command > 0 && static_cast<size_t>(command) <= command_ids_.size())
+    chosen_command_id_ = command_ids_[command - 1];
   Reset();
+}
 
-  if (model_)
-    model_->MenuWillClose();
-  if (!weak_this || !model_ || command_id == -1)
+void NativePopupMenu::NotifyClosed() {
+  const int command_id = std::exchange(chosen_command_id_, -1);
+  if (!model_)
+    return;
+
+  base::WeakPtr<ElectronMenuModel> model = model_;
+  model->MenuWillClose();
+  if (!model || command_id == -1)
     return;
 
   // The items may have changed while the menu was open, so look the chosen
   // one up again.
-  ui::MenuModel* model = model_.get();
+  ui::MenuModel* item_model = model.get();
   size_t index = 0;
-  if (ui::MenuModel::GetModelAndIndexForCommandId(command_id, &model, &index))
-    model->ActivatedAt(index, ui::GetModifiersFromKeyState());
+  if (ui::MenuModel::GetModelAndIndexForCommandId(command_id, &item_model,
+                                                  &index)) {
+    item_model->ActivatedAt(index, ui::GetModifiersFromKeyState());
+  }
 }
 
 void NativePopupMenu::Cancel() {
@@ -197,7 +229,8 @@ void NativePopupMenu::Populate(HMENU menu, ElectronMenuModel* model) {
     if (type == ui::MenuModel::TYPE_SEPARATOR) {
       info.fMask = MIIM_FTYPE;
       info.fType = MFT_SEPARATOR;
-      ::InsertMenuItem(menu, position++, TRUE, &info);
+      if (::InsertMenuItem(menu, position, TRUE, &info))
+        ++position;
       continue;
     }
 
@@ -222,18 +255,28 @@ void NativePopupMenu::Populate(HMENU menu, ElectronMenuModel* model) {
         bitmap.is_valid()) {
       info.fMask |= MIIM_BITMAP;
       info.hbmpItem = bitmap.get();
-      bitmaps_.push_back(std::move(bitmap));
+      menus_[menu].bitmaps.push_back(std::move(bitmap));
     }
 
+    HMENU submenu = nullptr;
     if (ElectronMenuModel* submenu_model = model->GetSubmenuModelAt(index)) {
-      HMENU submenu = ::CreatePopupMenu();
-      submenus_[submenu] = {submenu_model->GetWeakPtr(), menu};
+      submenu = ::CreatePopupMenu();
+      MenuData& data = menus_[submenu];
+      data.model = submenu_model->GetWeakPtr();
+      data.parent = menu;
       Populate(submenu, submenu_model);
       info.fMask |= MIIM_SUBMENU;
       info.hSubMenu = submenu;
     }
 
-    ::InsertMenuItem(menu, position++, TRUE, &info);
+    if (::InsertMenuItem(menu, position, TRUE, &info)) {
+      ++position;
+    } else if (submenu) {
+      // Nothing owns the submenu of an item that was not inserted.
+      Clear(submenu);
+      menus_.erase(submenu);
+      ::DestroyMenu(submenu);
+    }
   }
 }
 
@@ -244,7 +287,7 @@ void NativePopupMenu::Clear(HMENU menu) {
   bool found = true;
   while (found) {
     found = false;
-    for (const auto& [submenu, data] : submenus_) {
+    for (const auto& [submenu, data] : menus_) {
       if (destroyed.contains(data.parent) && !destroyed.contains(submenu)) {
         destroyed.insert(submenu);
         found = true;
@@ -252,27 +295,35 @@ void NativePopupMenu::Clear(HMENU menu) {
     }
   }
   destroyed.erase(menu);
-  base::EraseIf(submenus_, [&destroyed](const auto& entry) {
+
+  while (::GetMenuItemCount(menu) > 0) {
+    if (!::DeleteMenu(menu, 0, MF_BYPOSITION))
+      break;
+  }
+
+  // The bitmaps are no longer in use once the items are gone.
+  base::EraseIf(menus_, [&destroyed](const auto& entry) {
     return destroyed.contains(entry.first);
   });
-
-  while (::GetMenuItemCount(menu) > 0)
-    ::DeleteMenu(menu, 0, MF_BYPOSITION);
+  if (auto iter = menus_.find(menu); iter != menus_.end())
+    iter->second.bitmaps.clear();
 }
 
 void NativePopupMenu::Reset() {
   if (menu_)
     ::DestroyMenu(menu_);
   menu_ = nullptr;
-  submenus_.clear();
+  menus_.clear();
   open_submenus_.clear();
   command_ids_.clear();
-  bitmaps_.clear();
 }
 
 void NativePopupMenu::OnSubmenuWillShow(HMENU menu) {
-  auto iter = submenus_.find(menu);
-  if (iter == submenus_.end() || !iter->second.model)
+  // Run() tells the model about |menu_| itself.
+  if (menu == menu_)
+    return;
+  auto iter = menus_.find(menu);
+  if (iter == menus_.end() || !iter->second.model)
     return;
   base::WeakPtr<ElectronMenuModel> model = iter->second.model;
 
@@ -280,7 +331,7 @@ void NativePopupMenu::OnSubmenuWillShow(HMENU menu) {
   if (!std::ranges::contains(open_submenus_, menu))
     open_submenus_.push_back(menu);
   model->MenuWillShow();
-  if (!weak_this || !model || !is_running_ || !submenus_.contains(menu))
+  if (!weak_this || !model || !is_running_ || !menus_.contains(menu))
     return;
 
   // Show what the items are now. They may have changed since the menu was
@@ -292,8 +343,8 @@ void NativePopupMenu::OnSubmenuWillShow(HMENU menu) {
 void NativePopupMenu::OnSubmenuWillClose(HMENU menu) {
   if (!std::erase(open_submenus_, menu))
     return;
-  auto iter = submenus_.find(menu);
-  if (iter != submenus_.end() && iter->second.model)
+  auto iter = menus_.find(menu);
+  if (iter != menus_.end() && iter->second.model)
     iter->second.model->MenuWillClose();
 }
 

@@ -148,9 +148,28 @@ The `menu` object has the following instance methods:
     provided by the `context-menu` event. It is not recommended to set this value manually,
     only provide values you receive from other APIs or leave it `undefined`.
     Can be `none`, `mouse`, `keyboard`, `touch`, `touchMenu`, `longPress`, `longTap`, `touchHandle`, `stylus`, `adjustSelection`, or `adjustSelectionReset`.
+  - `style` string (optional) _Windows_ - How the menu is drawn. Can be
+    `default` or `native`. Default is `default`.
+    - `default` - Chromium draws the menu, as it does for Electron's other
+      menus on Windows.
+    - `native` - Windows draws the menu, as a Win32 popup menu.
   - `callback` Function (optional) - Called when menu is closed.
 
 Pops up this menu as a context menu in the [`BaseWindow`](base-window.md).
+
+On Windows, a menu shown with the `native` style looks and behaves like the
+popup menus of other Win32 apps. Windows draws it, so a few things differ from
+the `default` style:
+
+- The menu uses light or dark colors to match the app mode chosen in Windows
+  settings, not [`nativeTheme.themeSource`](native-theme.md#nativethemethemesource).
+- The colors set with [`Menu.setHighlightColors`](#menusethighlightcolorsoptions-windows)
+  are not used.
+- The `sublabel` of a menu item is not shown.
+- The `sourceType` option is ignored.
+
+The `style` option has no effect on macOS, where menus are always native, or on
+Linux.
 
 > [!TIP]
 > For more details, see the [Context Menu](../tutorial/context-menu.md) guide.

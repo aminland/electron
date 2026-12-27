@@ -8,9 +8,23 @@
 #include <memory>
 
 #include "base/containers/flat_map.h"
+#include "build/build_config.h"
 #include "gin/weak_cell.h"
 #include "shell/browser/api/electron_api_menu.h"
 #include "ui/views/controls/menu/menu_runner.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "base/memory/weak_ptr.h"
+
+namespace gfx {
+class Point;
+}  // namespace gfx
+
+namespace electron {
+class NativePopupMenu;
+class NativeWindow;
+}  // namespace electron
+#endif
 
 namespace electron::api {
 
@@ -29,14 +43,28 @@ class MenuViews : public Menu {
                int y,
                int positioning_item,
                ui::mojom::MenuSourceType source_type,
+               PopupStyle style,
                base::OnceClosure callback) override;
   void ClosePopupAt(int32_t window_id) override;
 
  private:
   void OnClosed(int32_t window_id, base::OnceClosure callback);
 
+#if BUILDFLAG(IS_WIN)
+  void PopupNativeOnUI(const base::WeakPtr<NativeWindow>& native_window,
+                       int32_t window_id,
+                       const gfx::Point& screen_point,
+                       base::OnceClosure callback);
+  void ClosePopupNativeOnUI(int32_t window_id);
+#endif
+
   // window ID -> open context menu
   base::flat_map<int32_t, std::unique_ptr<views::MenuRunner>> menu_runners_;
+
+#if BUILDFLAG(IS_WIN)
+  // window ID -> context menu drawn by Windows, which is open or about to be
+  base::flat_map<int32_t, std::unique_ptr<NativePopupMenu>> native_popups_;
+#endif
 
   gin::WeakCellFactory<MenuViews> weak_cell_factory_{this};
 };

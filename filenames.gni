@@ -102,6 +102,8 @@ filenames = {
     "shell/browser/ui/win/electron_desktop_window_tree_host_win.h",
     "shell/browser/ui/win/jump_list.cc",
     "shell/browser/ui/win/jump_list.h",
+    "shell/browser/ui/win/native_popup_menu.cc",
+    "shell/browser/ui/win/native_popup_menu.h",
     "shell/browser/ui/win/notify_icon_host.cc",
     "shell/browser/ui/win/notify_icon_host.h",
     "shell/browser/ui/win/notify_icon.cc",

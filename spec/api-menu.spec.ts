@@ -1,3 +1,4 @@
+import { nativeImage } from 'electron/common';
 import { BrowserWindow, Menu, MenuItem } from 'electron/main';
 
 import { afterEach, assert, beforeEach, describe, expect, it } from 'vitest';
@@ -1065,6 +1066,253 @@ describe('Menu module', () => {
         menu.closePopup();
       });
     }
+
+    describe('with the native style', () => {
+      // Windows sends these to the window that owns a Win32 menu. The menus
+      // that Chromium draws do not use them.
+      const WM_ENTERMENULOOP = 0x0211;
+      const WM_EXITMENULOOP = 0x0212;
+
+      it('throws an error if style is not valid', () => {
+        expect(() => {
+          menu.popup({ window: w, style: 'not-a-style' as any });
+        }).toThrow(/Invalid style: not-a-style/);
+      });
+
+      it('accepts the default style', async () => {
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w, style: 'default' });
+        menu.closePopup();
+        await menuWillClose;
+      });
+
+      it('should emit menu-will-show event', async () => {
+        const menuWillShow = once(menu, 'menu-will-show');
+        menu.popup({ window: w, style: 'native' });
+        await menuWillShow;
+      });
+
+      it('should emit menu-will-close event', async () => {
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w, style: 'native' });
+        menu.closePopup();
+        await menuWillClose;
+      });
+
+      it('returns immediately', () => {
+        const input = { window: w, x: 100, y: 101, style: 'native' as const };
+        const output = menu.popup(input) as unknown as { x: number; y: number; browserWindow: BrowserWindow };
+        expect(output.x).toBe(input.x);
+        expect(output.y).toBe(input.y);
+        expect(output.browserWindow).toBe(input.window);
+      });
+
+      ifit(process.platform === 'win32')('calls the callback after the menu closes', async () => {
+        const events: string[] = [];
+        menu.on('menu-will-show', () => events.push('menu-will-show'));
+        menu.on('menu-will-close', () => events.push('menu-will-close'));
+
+        await new Promise<void>((resolve) => {
+          menu.popup({
+            window: w,
+            style: 'native',
+            callback: () => {
+              events.push('callback');
+              resolve();
+            }
+          });
+          menu.closePopup(w);
+        });
+
+        expect(events).toEqual(['menu-will-show', 'menu-will-close', 'callback']);
+      });
+
+      ifit(process.platform === 'win32')('can be shown again from the callback', async () => {
+        const events: string[] = [];
+        let popup = 1;
+        menu.on('menu-will-show', () => {
+          events.push(`menu-will-show ${popup}`);
+          menu.closePopup(w);
+        });
+        menu.on('menu-will-close', () => {
+          events.push(`menu-will-close ${popup}`);
+        });
+
+        await new Promise<void>((resolve) => {
+          menu.popup({
+            window: w,
+            style: 'native',
+            callback: () => {
+              events.push('callback 1');
+              popup = 2;
+              menu.popup({
+                window: w,
+                style: 'native',
+                callback: () => {
+                  events.push('callback 2');
+                  resolve();
+                }
+              });
+            }
+          });
+        });
+
+        expect(events).toEqual([
+          'menu-will-show 1',
+          'menu-will-close 1',
+          'callback 1',
+          'menu-will-show 2',
+          'menu-will-close 2',
+          'callback 2'
+        ]);
+      });
+
+      it('prevents menu from getting garbage-collected when popuping', async () => {
+        // Hold the menu only weakly. A local in this async function would stay
+        // alive in its suspended frame across the await below.
+        const wr = (() => {
+          const menu = Menu.buildFromTemplate([{ role: 'paste' }]);
+          menu.popup({ window: w, style: 'native' });
+          return new WeakRef(menu);
+        })();
+
+        await collectGarbage();
+
+        // Try to receive menu from weak reference.
+        if (wr.deref()) {
+          const menuWillClose = once(wr.deref()!, 'menu-will-close');
+          wr.deref()!.closePopup();
+          await menuWillClose;
+        } else {
+          throw new Error('Menu is garbage-collected while popuping');
+        }
+      });
+
+      it('does not crash when rendering every kind of menu item', async () => {
+        const icon = nativeImage.createFromPath(path.join(fixturesPath, 'assets', 'logo.png'));
+        const menu = Menu.buildFromTemplate([
+          { label: 'Normal' },
+          { label: '&Mnemonic && ampersand' },
+          { label: 'Tab\tin label', accelerator: 'CmdOrCtrl+Shift+T' },
+          { label: 'Disabled', enabled: false },
+          { label: 'Hidden', visible: false },
+          { label: 'Icon', icon },
+          { label: 'Icon from path', icon: path.join(fixturesPath, 'assets', '1x1.png') },
+          { label: 'Sublabel', sublabel: 'Second line' },
+          { label: 'Tooltip', toolTip: 'Hover text' },
+          { label: 'Header', type: 'header' },
+          { type: 'separator' },
+          { label: 'Checked', type: 'checkbox', checked: true },
+          { label: 'Unchecked', type: 'checkbox', checked: false },
+          { label: 'Checked with icon', type: 'checkbox', checked: true, icon },
+          { label: 'Disabled and checked', type: 'checkbox', checked: true, enabled: false },
+          { type: 'separator' },
+          { label: 'Radio 1', type: 'radio', checked: true },
+          { label: 'Radio 2', type: 'radio' },
+          { label: 'Radio 3', type: 'radio', enabled: false },
+          { type: 'separator' },
+          { role: 'copy' },
+          { role: 'paste', accelerator: 'Shift+Insert' },
+          { label: 'Empty submenu', submenu: [] },
+          { label: 'Disabled submenu', enabled: false, submenu: [{ label: 'Unreachable' }] },
+          { label: 'Palette', type: 'palette', submenu: [{ label: 'Red' }, { label: 'Green' }] },
+          {
+            label: 'Submenu',
+            icon,
+            submenu: [
+              { label: 'Child', accelerator: 'F5' },
+              { type: 'separator' },
+              { label: 'Child radio 1', type: 'radio' },
+              { label: 'Child radio 2', type: 'radio', checked: true },
+              {
+                label: 'Nested submenu',
+                submenu: [
+                  { label: 'Grandchild', type: 'checkbox', checked: true },
+                  { label: 'Hidden grandchild', visible: false }
+                ]
+              }
+            ]
+          },
+          { type: 'separator' },
+          ...Array.from({ length: 80 }, (_, i) => ({ label: `Item ${i + 1}` }))
+        ]);
+
+        const menuWillShow = once(menu, 'menu-will-show');
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w, style: 'native' });
+        await menuWillShow;
+        menu.closePopup(w);
+        await menuWillClose;
+      });
+
+      ifit(process.platform === 'win32')('shows a menu that Windows draws', async () => {
+        const messages: string[] = [];
+        const entered = new Promise<void>((resolve) => {
+          w.hookWindowMessage(WM_ENTERMENULOOP, () => {
+            messages.push('enter');
+            resolve();
+          });
+        });
+        const exited = new Promise<void>((resolve) => {
+          w.hookWindowMessage(WM_EXITMENULOOP, () => {
+            messages.push('exit');
+            resolve();
+          });
+        });
+
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w, style: 'native' });
+        await entered;
+        menu.closePopup(w);
+        await exited;
+        await menuWillClose;
+
+        expect(messages).toEqual(['enter', 'exit']);
+      });
+
+      ifit(process.platform === 'win32')('does not use a menu that Windows draws by default', async () => {
+        let entered = false;
+        w.hookWindowMessage(WM_ENTERMENULOOP, () => {
+          entered = true;
+        });
+
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w });
+        menu.closePopup(w);
+        await menuWillClose;
+
+        expect(entered).toBe(false);
+      });
+
+      ifit(process.platform === 'win32')('keeps running JavaScript while the menu is open', async () => {
+        const entered = new Promise<void>((resolve) => {
+          w.hookWindowMessage(WM_ENTERMENULOOP, () => resolve());
+        });
+
+        const menuWillClose = once(menu, 'menu-will-close');
+        menu.popup({ window: w, style: 'native' });
+        await entered;
+        // The menu runs a nested message loop. Timers must still fire in it.
+        await setTimeout(100);
+        expect(w.isDestroyed()).toBe(false);
+        menu.closePopup(w);
+        await menuWillClose;
+      });
+
+      ifit(process.platform === 'win32')('closes when its window is destroyed', async () => {
+        const other = new BrowserWindow({ show: false, width: 200, height: 200 });
+        const entered = new Promise<void>((resolve) => {
+          other.hookWindowMessage(WM_ENTERMENULOOP, () => resolve());
+        });
+
+        const closed = new Promise<void>((resolve) => {
+          menu.popup({ window: other, style: 'native', callback: () => resolve() });
+        });
+        await entered;
+        other.destroy();
+        await closed;
+      });
+    });
   });
 
   ifit(process.platform === 'darwin')('emits menu close event even if submenu closes first', async () => {

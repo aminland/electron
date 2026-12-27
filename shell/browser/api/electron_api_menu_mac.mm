@@ -97,6 +97,7 @@ void MenuMac::PopupAt(BaseWindow* window,
                       int y,
                       int positioning_item,
                       ui::mojom::MenuSourceType source_type,
+                      PopupStyle style,
                       base::OnceClosure callback) {
   NativeWindow* native_window = window->window();
   if (!native_window)

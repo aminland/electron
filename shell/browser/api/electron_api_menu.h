@@ -50,6 +50,14 @@ class Menu : public gin::Wrappable<Menu>,
              public ElectronMenuModel::Delegate,
              private ElectronMenuModel::Observer {
  public:
+  // How menu.popup() presents the menu.
+  enum class PopupStyle {
+    // The menu each platform shows by default.
+    kDefault,
+    // The menu that the operating system draws.
+    kNative,
+  };
+
   static Menu* New(gin::Arguments* args);
 
   // Make public for cppgc::MakeGarbageCollected.
@@ -160,6 +168,7 @@ class Menu : public gin::Wrappable<Menu>,
                        int y,
                        int positioning_item,
                        ui::mojom::MenuSourceType source_type,
+                       PopupStyle style,
                        base::OnceClosure callback) = 0;
   virtual void ClosePopupAt(int32_t window_id) = 0;
   virtual std::u16string GetAcceleratorTextAtForTesting(int index) const;

@@ -35,6 +35,7 @@ class MenuMac : public Menu {
                int y,
                int positioning_item,
                ui::mojom::MenuSourceType source_type,
+               PopupStyle style,
                base::OnceClosure callback) override;
   void PopupOnUI(const base::WeakPtr<NativeWindow>& native_window,
                  cppgc::WeakPersistent<WebFrameMain> frame,

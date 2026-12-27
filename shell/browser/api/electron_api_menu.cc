@@ -330,6 +330,16 @@ v8::Local<v8::Value> Menu::Popup(gin::Arguments* args) {
     thrower.ThrowTypeError("Invalid sourceType: " + source_type_name);
     return v8::Undefined(isolate);
   }
+  PopupStyle style = PopupStyle::kDefault;
+  std::string style_name;
+  if (dict.Get("style", &style_name) && !style_name.empty()) {
+    if (style_name == "native") {
+      style = PopupStyle::kNative;
+    } else if (style_name != "default") {
+      thrower.ThrowTypeError("Invalid style: " + style_name);
+      return v8::Undefined(isolate);
+    }
+  }
   dict.Get("frame", &frame_ptr);
 
   BaseWindow* window = nullptr;
@@ -352,7 +362,7 @@ v8::Local<v8::Value> Menu::Popup(gin::Arguments* args) {
   base::OnceClosure callback;
   if (!dict.Get("callback", &callback))
     callback = base::DoNothing();
-  PopupAt(window, frame, x, y, positioning_item, source_type,
+  PopupAt(window, frame, x, y, positioning_item, source_type, style,
           std::move(callback));
 
   gin::Dictionary result = gin::Dictionary::CreateEmpty(isolate);

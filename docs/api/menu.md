@@ -166,6 +166,8 @@ the `default` style:
 - The colors set with [`Menu.setHighlightColors`](#menusethighlightcolorsoptions-windows)
   are not used.
 - The `sublabel` of a menu item is not shown.
+- A checked `checkbox` or `radio` item shows its check mark and not its `icon`.
+  Windows draws both in the same place.
 - The `sourceType` option is ignored.
 - Showing the menu makes `window` the foreground window. Windows needs this to
   close the menu when the user clicks outside of it.

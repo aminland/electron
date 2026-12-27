@@ -243,19 +243,25 @@ void NativePopupMenu::Populate(HMENU menu, ElectronMenuModel* model) {
     info.wID = static_cast<UINT>(command_ids_.size());
 
     info.fState = model->IsEnabledAt(index) ? MFS_ENABLED : MFS_DISABLED;
-    if (model->IsItemCheckedAt(index))
+    const bool checked = model->IsItemCheckedAt(index);
+    if (checked)
       info.fState |= MFS_CHECKED;
 
     // Windows copies the text.
     std::u16string text = GetItemText(*model, index);
     info.dwTypeData = base::as_writable_wcstr(text);
 
-    if (base::win::ScopedGDIObject<HBITMAP> bitmap =
-            CreateMenuItemBitmap(model->GetIconAt(index), scale_factor_);
-        bitmap.is_valid()) {
-      info.fMask |= MIIM_BITMAP;
-      info.hbmpItem = bitmap.get();
-      menus_[menu].bitmaps.push_back(std::move(bitmap));
+    // Windows draws the icon where the check mark goes, and draws nothing
+    // else to say that the item is checked. Leave the icon out of a checked
+    // item so that its check mark shows.
+    if (!checked) {
+      if (base::win::ScopedGDIObject<HBITMAP> bitmap =
+              CreateMenuItemBitmap(model->GetIconAt(index), scale_factor_);
+          bitmap.is_valid()) {
+        info.fMask |= MIIM_BITMAP;
+        info.hbmpItem = bitmap.get();
+        menus_[menu].bitmaps.push_back(std::move(bitmap));
+      }
     }
 
     HMENU submenu = nullptr;
